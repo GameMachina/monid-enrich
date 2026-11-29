@@ -4,7 +4,7 @@ This guide prepares a managed Monid Enrich deployment on Vercel. It does not dep
 
 ## Current deployment state
 
-Audited 2026-11-29: the `monid-enrich` Vercel project is linked to `GameMachina/monid-enrich`. Production is serving release commit `e34a5d612ad712192d4c9816c1bb8de17bc3c424` at `https://enrich.autonomousgtm.xyz`; the live readiness endpoint reported ready, including database, Clerk, billing, purchase schema, durable jobs, and usage attribution. The owner reports completing a paid checkout from a separate account/organization. Automated tests cover per-organization entitlement and webhook fulfillment; the live checkout was not repeated during this audit.
+Audited 2026-11-29: the `monid-enrich` Vercel project is linked to `GameMachina/monid-enrich`. Production is serving the latest release at `https://enrich.autonomousgtm.xyz`; the live readiness endpoint reported ready, including database, Clerk, billing, purchase schema, durable jobs, and usage attribution. The owner reports completing a paid checkout from a separate account/organization. Automated tests cover per-organization entitlement and webhook fulfillment; the live checkout was not repeated during this audit.
 
 Neon Postgres and Realtime are provisioned on the `production` branch. Vercel Production has Clerk, the production database, Realtime, durable enrichment, the Monid Enrich domain, Stripe billing credentials, and the live $37 one-time Price. Stripe's live webhook is enabled at `https://monid-enrich.vercel.app/api/stripe/webhook` and includes checkout completion, asynchronous checkout, refund, and dispute events. The legacy $37 Payment Link is inactive.
 
