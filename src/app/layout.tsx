@@ -5,6 +5,7 @@ import { Analytics } from '@/components/analytics';
 import { PRODUCT_NAME, SITE_DESCRIPTION, SITE_TITLE } from '@/lib/constants';
 import { indexingEnabled, managedAuthEnabled, siteUrl } from '@/lib/server/deployment';
 import './globals.css';
+import '../components/landing/monid-landing.css';
 
 const rethinkSans = Rethink_Sans({ subsets: ['latin'], variable: '--font-rethink-sans', display: 'swap', weight: 'variable' });
 
