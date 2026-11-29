@@ -1,8 +1,5 @@
-'use client';
-
-import { useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { ArrowDown, ArrowRight, Check, CircleHelp, Search, Sparkles } from 'lucide-react';
+import { ArrowRight, Check, CircleHelp, Search, Sparkles } from 'lucide-react';
 import { Logo } from '@/components/ui/logo';
 
 const SAMPLE_ROWS = [
@@ -33,38 +30,10 @@ const FAQ = [
 ];
 
 export default function MonidLanding() {
-	const demoRef = useRef<HTMLDivElement>(null);
-
-	useEffect(() => {
-		const node = demoRef.current;
-		if (!node) return;
-		const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
-		let frame = 0;
-		const update = () => {
-			frame = 0;
-			const rect = node.getBoundingClientRect();
-			const progress = Math.max(0, Math.min(1, (window.innerHeight - rect.top) / (window.innerHeight + rect.height * 0.5)));
-			node.style.setProperty('--sheet-tilt', motion.matches ? '0deg' : `${(1 - progress) * 2.2}deg`);
-			node.style.setProperty('--sheet-rise', motion.matches ? '0px' : `${(1 - progress) * 14}px`);
-		};
-		const schedule = () => { if (!frame) frame = window.requestAnimationFrame(update); };
-		update();
-		window.addEventListener('scroll', schedule, { passive: true });
-		window.addEventListener('resize', schedule);
-		motion.addEventListener('change', schedule);
-		return () => {
-			window.cancelAnimationFrame(frame);
-			window.removeEventListener('scroll', schedule);
-			window.removeEventListener('resize', schedule);
-			motion.removeEventListener('change', schedule);
-		};
-	}, []);
-
 	return (
 		<div className="monid-landing">
 			<main>
 			<div className="landing-sky">
-				<OrbitArt />
 				<header className="landing-nav">
 					<Link href="/" className="landing-brand" aria-label="Monid Enrich home"><Logo size={28} /><span>Monid Enrich</span></Link>
 					<nav aria-label="Main navigation" className="landing-nav-links">
@@ -78,21 +47,20 @@ export default function MonidLanding() {
 
 				<section className="landing-hero" id="top">
 					<div className="landing-hero-copy">
-						<p className="landing-kicker"><span className="landing-kicker-dot" /> First organization: one sheet, five rows free</p>
-						<h1>A spreadsheet that <span>researches itself.</span></h1>
-						<p className="landing-lede">Describe the companies or people you need. Monid finds the rows, helps research each one, and keeps the answers in a spreadsheet you can review.</p>
+						<p className="landing-kicker"><span className="landing-kicker-dot" /> First organization: 1 sheet, up to 5 rows free</p>
+						<h1>Build a list. <span>Research every row.</span></h1>
+						<p className="landing-lede">Describe the companies or people you need. Monid finds the records and adds source-backed research to a spreadsheet you can review.</p>
 						<div className="landing-actions">
 							<Link href="/app" data-track="landing_cta" data-cta="start_trial" className="landing-button landing-button-light">Start your free trial <ArrowRight size={18} aria-hidden /></Link>
-							<a href="#product-preview" className="landing-button landing-button-ghost">See how it works <ArrowDown size={17} aria-hidden /></a>
+							<a href="#product-preview" className="landing-button landing-button-ghost">See the product</a>
 						</div>
-						<p className="landing-microcopy">No card to try the first organization. Each additional organization unlocks for $37 once.</p>
+						<p className="landing-microcopy">No card to try the first organization. Each additional organization is $37 once.</p>
 					</div>
-					<div className="landing-hero-mark" aria-hidden="true"><div><Sparkles size={24} /></div><span>Prompt</span><i /><span>Rows</span><i /><span>Research</span></div>
 				</section>
 
 				<section className="landing-demo-wrap" id="product-preview" aria-labelledby="preview-title">
-					<div className="landing-demo-intro"><span className="landing-demo-line" /><p id="preview-title">A familiar sheet. A faster start.</p></div>
-					<div className="landing-sheet" ref={demoRef}>
+					<div className="landing-demo-intro"><span className="landing-demo-line" /><p id="preview-title">From a prompt to researched rows</p></div>
+					<div className="landing-sheet">
 						<div className="landing-sheet-toolbar">
 							<div className="landing-sheet-file"><Logo size={20} /><span>Texas solar companies</span><span className="landing-sample-tag">Illustrative sample</span></div>
 							<div className="landing-sheet-actions"><button type="button" disabled aria-label="Search preview"><Search size={15} /> Search</button><span>4 rows · sample data</span></div>
@@ -153,8 +121,4 @@ export default function MonidLanding() {
 			<footer className="landing-footer"><div className="landing-container"><Link href="/" className="landing-brand"><Logo size={22} /><span>Monid Enrich</span></Link><div><Link href="/privacy">Privacy</Link><Link href="/terms">Terms</Link><Link href="/sign-in">Sign in</Link></div><span>Monid and optional OpenAI usage are billed by their providers.</span></div></footer>
 		</div>
 	);
-}
-
-function OrbitArt() {
-	return <svg className="landing-orbit-art" viewBox="0 0 1440 980" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><g fill="none" stroke="currentColor"><ellipse cx="780" cy="420" rx="680" ry="255" transform="rotate(-13 780 420)" opacity=".14" /><ellipse cx="780" cy="420" rx="560" ry="190" transform="rotate(-13 780 420)" opacity=".12" /><ellipse cx="780" cy="420" rx="440" ry="130" transform="rotate(-13 780 420)" opacity=".1" /><path d="M0 690C240 580 370 550 560 570s310 95 490 48 250-120 390-170" opacity=".14" /></g><circle cx="366" cy="535" r="5" fill="currentColor" opacity=".7" /><circle cx="1235" cy="448" r="4" fill="currentColor" opacity=".7" /></svg>;
 }
