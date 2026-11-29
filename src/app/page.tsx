@@ -204,6 +204,7 @@ export default function Landing() {
 						<a href={`${GITHUB_URL}/blob/main/docs/mcp.md`} target="_blank" rel="noopener noreferrer" className="hover:text-fg">MCP</a>
 						<Link href="/privacy" className="hover:text-fg">Privacy</Link>
 						<Link href="/terms" className="hover:text-fg">Terms</Link>
+						<a href="mailto:jalendnelson@gmail.com?subject=Monid%20Enrich%20support" className="hover:text-fg">Support</a>
 						<PoweredByProviders />
 					</div>
 				</div>

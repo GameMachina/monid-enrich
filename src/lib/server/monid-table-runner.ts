@@ -356,7 +356,7 @@ export function mapMonidTableRows(typeId: string, output: unknown, context: Tabl
  * stay in trusted code; the registry only contributes prompt guidance and column labels. */
 export type TableOperationExecutor = (access: ProviderAccess, operation: MonidOperationName, input: MonidInput, signal: AbortSignal) => Promise<MonidRun>;
 
-export async function runMonidTableSearch(access: ProviderAccess, request: PopulateRequest & { tableType: TableTypeDefinition }, emit: (event: PopulateEvent) => void, signal: AbortSignal, executeOperation: TableOperationExecutor = runCall) {
+export async function runMonidTableSearch(access: ProviderAccess, request: PopulateRequest & { tableType: TableTypeDefinition }, emit: (event: PopulateEvent) => void | Promise<void>, signal: AbortSignal, executeOperation: TableOperationExecutor = runCall) {
 	const type = request.tableType, adapter = TABLE_TYPE_ADAPTERS[type.id];
 	if (!adapter || adapter.entity !== 'records' || type.entity !== 'records' || type.status !== 'published') throw new Error('This table type has no published, trusted Monid table adapter.');
 	const readinessError = tableTypeRunnableError(type);
@@ -374,7 +374,23 @@ export async function runMonidTableSearch(access: ProviderAccess, request: Popul
 	const call = async (operation: MonidOperationName, input: MonidInput) => {
 		if (!adapter.operations.includes(operation)) throw new Error('The selected Monid operation is not allowed for this table type.');
 		const validated = validateTableOperationInput(operation, input);
-		return executeOperation(access, operation, validated, signal);
+		const callNumber = calls + 1;
+		const startedAt = Date.now();
+		await emit({ type: 'status', message: `${type.name}: Monid call ${callNumber} is running…` });
+		let active = true;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const heartbeat = async () => {
+			if (!active || signal.aborted) return;
+			const elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
+			try { await emit({ type: 'status', message: `${type.name}: still waiting on Monid · ${elapsedSeconds}s` }); } catch { /* Progress reporting must not change provider-call outcomes. */ }
+			if (active && !signal.aborted) timer = setTimeout(() => { void heartbeat(); }, 10_000);
+		};
+		timer = setTimeout(() => { void heartbeat(); }, 10_000);
+		try { return await executeOperation(access, operation, validated, signal); }
+		finally {
+			active = false;
+			if (timer) clearTimeout(timer);
+		}
 	};
 	const emitRows = async (rows: FoundRow[]) => {
 		const unique: FoundRow[] = [];

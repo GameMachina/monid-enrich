@@ -9,7 +9,7 @@ export const metadata: Metadata = {
 	alternates: { canonical: new URL('/terms', siteUrl()).toString() },
 };
 
-const updated = 'November 27, 2026';
+const updated = 'November 29, 2026';
 
 export default function TermsPage() {
 	return <LegalPage title="Terms of Service" updated={updated} intro={`These terms apply to your use of the hosted ${PRODUCT_NAME} service. By using the service, you agree to these terms. If you do not agree, do not use the hosted service.`} sections={[
@@ -18,7 +18,8 @@ export default function TermsPage() {
 			<>You are responsible for the content and instructions you submit, the people who can access your workspace, and activity performed through your account. Keep your own copies of important information; the app includes workspace and sheet export features.</>,
 		]},
 		{ title: 'Payments and third-party providers', paragraphs: [
-			<>Hosted workspace access is offered for a one-time fee of $37 USD where checkout is available. That purchase does not include usage fees charged by Monid or other providers. Provider charges, balances, and terms remain separate, and the app identifies the provider for supported operations.</>,
+			<>The first organization a user opens can use a limited trial of one sheet and up to five populated rows. Each additional organization requires its own one-time $37 USD purchase. A completed purchase unlocks hosted access for that organization and its members; deleting or leaving a workspace does not transfer that purchase to another organization.</>,
+			<>The $37 USD purchase does not include usage fees charged by Monid or other providers. Provider charges, balances, and terms remain separate, and the app identifies the provider for supported operations. For billing questions or refund requests, contact us; this does not limit rights that apply under law.</>,
 			<>You may connect provider credentials to enable features. You authorize the app to use the selected provider and relevant inputs to perform operations you request. You are responsible for the provider account, its balance, and compliance with that provider’s terms.</>,
 		]},
 		{ title: 'Acceptable use and data rights', paragraphs: [

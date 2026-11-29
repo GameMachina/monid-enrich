@@ -17,6 +17,10 @@ This runbook covers first response for a managed deployment. It does not replace
 4. For data loss or corruption, restore to a separate Neon branch/database first. Compare data and record recovery time before changing the production connection.
 5. Roll back application code only after confirming the older code can operate against the newer additive schema.
 
+### Recovery drill record
+
+On 2026-11-29, an isolated read-only Neon PITR branch was created from production at `2026-11-28T20:00:00Z`, connected, and queried for schema/data counts. The restored snapshot reported four workspaces, one sheet, and five rows. The temporary branch was deleted after verification. No sheet contents were read. This verified branch creation and read access only; the app was not pointed at the branch, no production cutover was attempted, and the exercise did not measure RPO or end-to-end RTO.
+
 ## Enrichment queue stalled
 
 The application accepts at most 100 queued or running cell and Find rows jobs per member and 500 per workspace. A `429` at that boundary is a queue-cap response; wait for active jobs to finish or cancel queued jobs before submitting more. The shared Postgres `durable_worker_slots` table allows at most 20 provider jobs across all Vercel instances. These ceilings bound queue growth and concurrency; they do not represent a provider dollar budget.

@@ -69,7 +69,6 @@ test('the agent serializes parallel tool calls, shrinks the last web request, an
 	t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, options?: RequestInit) => {
 		const request = new Request(input, options);
 		if (request.url === 'https://model.example/v1/chat/completions') {
-			const body = await request.json();
 			modelCalls++;
 			return Response.json({
 				id: 'completion-test', object: 'chat.completion', created: 0, model: 'test-model',
@@ -110,9 +109,9 @@ test('the agent serializes parallel tool calls, shrinks the last web request, an
 	assert.deepEqual(events.at(-1), { type: 'done', total: 100 });
 });
 
-test('people discovery enriches accepted profiles for inline photos without enriching excess hits', async (t) => {
+test('people discovery avoids extra paid enrichment calls just to add profile photos', async (t) => {
 	let modelCalls = 0;
-	const profiles: string[][] = [];
+	const monidEndpoints: string[] = [];
 	t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, options?: RequestInit) => {
 		const request = new Request(input, options);
 		if (request.url === 'https://model.example/v1/chat/completions') {
@@ -120,13 +119,11 @@ test('people discovery enriches accepted profiles for inline photos without enri
 			return Response.json({ id: 'search', object: 'chat.completion', created: 0, model: 'test-model', usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 }, choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [{ id: 'people', type: 'function', function: { name: 'searchPeople', arguments: JSON.stringify({ query: 'Founders' }) } }] } }] });
 		}
 		const monid = await monidFixtureRequest(request);
-		if (monid.endpoint === '/people/search') return monidFixtureResponse(monid, { request_id: 'search', results: ['Ada Lovelace', 'Grace Hopper'].map(name => ({ name, profiles: [`https://linkedin.com/in/${name.split(' ')[0]}`], role: { title: 'Founder', company: null }, location: {}, schools: [], skills: [], description: '', years_of_experience: 3 })) });
-		assert.equal(monid.endpoint, '/people/enrich');
-		profiles.push(monid.input.body?.social_urls as string[]);
-		return monidFixtureResponse(monid, { request_id: 'enrich', match: { status: 'candidate', person: { avatar_url: 'https://cdn.example/ada.png' } } });
+		monidEndpoints.push(monid.endpoint);
+		return monidFixtureResponse(monid, { request_id: 'search', results: ['Ada Lovelace', 'Grace Hopper'].map(name => ({ name, profiles: [`https://linkedin.com/in/${name.split(' ')[0]}`], role: { title: 'Founder', company: null }, location: {}, schools: [], skills: [], description: '', years_of_experience: 3 })) });
 	});
 	const events: PopulateEvent[] = (await new Response(populateStream(access, { query: 'Find founders', entity: 'people', target: 1 })).text()).trim().split('\n').map(line => JSON.parse(line));
 	assert.deepEqual(events.filter(e => e.type === 'error'), []);
-	assert.deepEqual(profiles, [['https://linkedin.com/in/Ada']]);
-	assert.equal(events.flatMap(e => e.type === 'rows' ? e.rows : [])[0]['Profile photo'], 'https://cdn.example/ada.png');
+	assert.deepEqual(monidEndpoints, ['/people/search']);
+	assert.equal(events.flatMap(e => e.type === 'rows' ? e.rows : [])[0]['Profile photo'], null);
 });

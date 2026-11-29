@@ -1,5 +1,3 @@
-import { lookupPerson } from './person-lookup';
-import { profileUrl } from '../profile-photo';
 import { planPeopleInput, populatePeopleList } from './populate-people-list';
 import { companyContextForQuery } from './company-context';
 import 'server-only';
@@ -13,7 +11,6 @@ import type { CellValue, FoundRow, PopulateEvent, PopulateRequest, TableTypeDefi
 import { companySearch, webSearchCountries } from './context';
 import type { ProviderAccess } from './provider-access';
 import { createPopulateSearchQueue } from './populate-search-queue';
-import { mapConcurrent } from './map-concurrent';
 import { classifyFailure } from './enrich-failure';
 import { defaultTableTypeForEntity, tableTypeRunnableError } from '../table-types';
 import { runMonidTableSearch } from './monid-table-runner';
@@ -24,8 +21,6 @@ import { inferPromptConstraints } from '../search-intent';
    list costs a few thousand tokens of orchestration rather than copying every record through the model. */
 
 const MAX_STEPS = 60;
-/** Profile photos are a per-row extra lookup; a few in flight keeps a page of results fast without bursting Context.dev. */
-const PHOTO_CONCURRENCY = 4;
 const objectValue = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const textValue = (value: unknown): string | null => typeof value === 'string' ? value : null;
 const cellValue = (value: unknown): CellValue => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || value === null ? value : null;
@@ -170,18 +165,11 @@ export async function runPopulate(access: ProviderAccess, request: PopulateReque
 					seen.add(key);
 					hits.push({ hit, linkedin });
 				}
-				const photo = async (hit: (typeof response.results)[number]) => {
-					if (!tableType.chaining.enabled || !tableType.chaining.operations.includes('people.enrich')) return null;
-					const profiles = hit.profiles.flatMap((url) => { const safe = profileUrl(url); return safe ? [safe] : []; });
-					if (!profiles.length) return null;
-					try {
-						const enriched = await lookupPerson(client, { social_urls: profiles, timeoutOpts: { milliseconds: 60_000, behavior: 'return-partial' } }, hit.name ?? '', { signal });
-						return enriched.match.status === 'candidate' ? profileUrl(enriched.match.person?.avatar_url) : null;
-					} catch { signal.throwIfAborted(); return null; /* Keep the search result if photo enrichment is unavailable. */ }
-				};
-				const rows: FoundRow[] = await mapConcurrent(hits, PHOTO_CONCURRENCY, async ({ hit, linkedin }) => ({
+				// Search results should not trigger an additional paid people.enrich call just to decorate a photo.
+				// Explicit named-person list enrichment remains available in populatePeopleList.
+				const rows: FoundRow[] = hits.map(({ hit, linkedin }) => ({
 					Name: hit.name,
-					'Profile photo': await photo(hit),
+					'Profile photo': null,
 					Title: hit.role.title,
 					Company: hit.role.company?.name ?? null,
 					'Company domain': hit.role.company?.domain ?? null,
