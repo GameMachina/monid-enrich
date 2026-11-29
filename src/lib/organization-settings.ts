@@ -19,6 +19,7 @@ export const organizationPreferencesSchema = z.object({
  concurrency: z.number().int().min(1).max(16).default(4),
  preferJev: z.boolean().default(false),
  logolinkKey: z.string().max(300).default(''),
+ monthlyMonidSpendCapUsd: z.number().finite().min(0).max(100_000).default(25),
  mobilePhoneProviders: z.array(PhoneProviderSchema).min(1).max(2).default([...DEFAULT_ALLOWED_PHONE_PROVIDERS]).refine((providers) => new Set(providers).size === providers.length, 'Each mobile provider can appear only once.'),
 });
 export type OrganizationPreferences = z.infer<typeof organizationPreferencesSchema>;

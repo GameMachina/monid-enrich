@@ -4,7 +4,7 @@ import { organizationPreferencesSchema } from '@/lib/organization-settings';
 import { z } from 'zod';
 import { WorkspaceError } from '@/lib/workspace';
 
-const localPreferencesPatch = z.strictObject({ revision: z.number().int().min(0), preferences: z.strictObject({ mobilePhoneProviders: organizationPreferencesSchema.shape.mobilePhoneProviders.optional() }).optional() });
+const localPreferencesPatch = z.strictObject({ revision: z.number().int().min(0), preferences: z.strictObject({ mobilePhoneProviders: organizationPreferencesSchema.shape.mobilePhoneProviders.optional(), monthlyMonidSpendCapUsd: organizationPreferencesSchema.shape.monthlyMonidSpendCapUsd.optional() }).optional() });
 
 export const GET = apiRoute('organization-settings.get', async ({ account, database }) => {
 	const organization = await new OrganizationStore(database).get(account);

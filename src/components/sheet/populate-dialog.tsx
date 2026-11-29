@@ -89,9 +89,10 @@ export function FindRowsComposer({ draft, onDraftChange, onSubmit, busy = false,
 	const countryInput = definition.requiredInputs.find((input) => input.key === 'countries' && input.type === 'country-list');
 	const supportsCountries = Boolean(countryInput);
 	const inputError = query.trim().length >= 3 ? tableTypeInputError(definition, { query, countries: effectiveCountries, inputs: effectiveInputs }) : null;
-	const { connections } = useSettings();
+	const { connections, memberPreferences } = useSettings();
 	const router = useRouter();
 	const [billing, setBilling] = useState<BillingAccess | null>(null);
+	const [estimate, setEstimate] = useState<{ key: string; status: 'loading' | 'ready' | 'error'; value?: { lowUsd: number; highUsd: number; complete: boolean; note: string; capUsd: number; spentUsd: number; reservedUsd: number; remainingUsd: number | null } } | null>(null);
 	const [refineOpen, setRefineOpen] = useState(false);
 	const requiredRefinement = query.trim().length >= 3 && Boolean(inputError);
 	useEffect(() => {
@@ -103,10 +104,30 @@ export function FindRowsComposer({ draft, onDraftChange, onSubmit, busy = false,
 		return () => controller.abort();
 	}, []);
 	const target = draft.target ?? promptResultCount(query) ?? 5;
+	const limitError = populateLimitError(target) ?? (target > tableTypeRowCap ? `${definition.name} supports up to ${tableTypeRowCap.toLocaleString()} rows per search with its current Monid source.` : null);
+	const estimateInputsKey = JSON.stringify(effectiveInputs);
+	const estimateRequestKey = `${definition.id}:${target}:${estimateInputsKey}`;
+	useEffect(() => {
+		if (!memberPreferences.showMonidSpendEstimate || query.trim().length < 3 || connections.monid.state === 'missing' || connections.monid.state === 'expired' || limitError || inputError) return;
+		const controller = new AbortController();
+		const timer = setTimeout(() => {
+			setEstimate({ key: estimateRequestKey, status: 'loading' });
+			void fetch('/api/monid-estimate', { method: 'POST', headers: { ...accountHeaders(), 'content-type': 'application/json' }, body: JSON.stringify({ tableTypeId: definition.id, target, inputs: JSON.parse(estimateInputsKey) }), cache: 'no-store', signal: controller.signal })
+				.then(async (response) => {
+					const data = await response.json().catch(() => null) as { lowUsd?: number; highUsd?: number; complete?: boolean; note?: string; capUsd?: number; spentUsd?: number; reservedUsd?: number; remainingUsd?: number | null; error?: string } | null;
+					if (!response.ok || !data) throw new Error(data?.error || 'Could not estimate this search.');
+					if (!controller.signal.aborted) setEstimate({ key: estimateRequestKey, status: 'ready', value: { lowUsd: data.lowUsd ?? 0, highUsd: data.highUsd ?? 0, complete: Boolean(data.complete), note: data.note ?? '', capUsd: data.capUsd ?? 25, spentUsd: data.spentUsd ?? 0, reservedUsd: data.reservedUsd ?? 0, remainingUsd: data.remainingUsd ?? null } });
+				})
+				.catch(() => { if (!controller.signal.aborted) setEstimate({ key: estimateRequestKey, status: 'error' }); });
+		}, 450);
+		return () => { clearTimeout(timer); controller.abort(); };
+	}, [memberPreferences.showMonidSpendEstimate, query, connections.monid.state, limitError, inputError, definition.id, target, estimateInputsKey, estimateRequestKey]);
+	const currentEstimate = estimate?.key === estimateRequestKey && estimate.status === 'ready' ? estimate.value : null;
+	const currentEstimateError = estimate?.key === estimateRequestKey && estimate.status === 'error';
+	const estimateLoading = estimate?.key === estimateRequestKey && estimate.status === 'loading';
 	const trial = billing ? billing.required && !billing.fullAccess : true;
 	const rowLimit = Math.min(trial ? billing?.trial?.rowLimit ?? 5 : MAX_POPULATE_LIMIT, tableTypeRowCap);
 	const rowsRemaining = trial ? Math.max(0, (billing?.trial?.rowLimit ?? 5) - (billing?.trial?.rowsUsed ?? 0)) : MAX_POPULATE_LIMIT;
-	const limitError = populateLimitError(target) ?? (target > tableTypeRowCap ? `${definition.name} supports up to ${tableTypeRowCap.toLocaleString()} rows per search with its current Monid source.` : null);
 	const trialMessage = trial && target > rowLimit ? `The free trial includes up to ${rowLimit} rows. Unlock larger searches for $37 once.` : trial && rowsRemaining === 0 ? 'The five-row trial is complete. Unlock more rows and sheets for $37 once.' : null;
 	const message = limitError ?? inputError ?? error;
 	const ready = query.trim().length >= 3 && !limitError && !trialMessage && !inputError && !busy;
@@ -178,6 +199,11 @@ export function FindRowsComposer({ draft, onDraftChange, onSubmit, busy = false,
 			{connections.monid.state === 'missing' || connections.monid.state === 'expired'
 				? <p role="status" className="populate-provider-note">Connect Monid in Configuration before searching.</p>
 				: <p className="populate-provider-note">Searches are billed to your workspace Monid wallet.{tableTypePricingNote(definition.id) ? ` ${tableTypePricingNote(definition.id)}` : ''}</p>}
+			{memberPreferences.showMonidSpendEstimate && connections.monid.state !== 'missing' && connections.monid.state !== 'expired' && (estimateLoading
+				? <p role="status" className="populate-provider-note">Checking current Monid pricing…</p>
+				: currentEstimate ? <p className={`populate-provider-note ${currentEstimate.complete && currentEstimate.remainingUsd !== null && currentEstimate.highUsd > currentEstimate.remainingUsd ? 'text-warning' : ''}`} title={currentEstimate.note}>
+					{currentEstimate.complete ? <>Estimated Monid cost for up to {target.toLocaleString()} rows: {currentEstimate.lowUsd.toFixed(4) === currentEstimate.highUsd.toFixed(4) ? `about $${currentEstimate.highUsd.toFixed(4)}` : `$${currentEstimate.lowUsd.toFixed(4)}–$${currentEstimate.highUsd.toFixed(4)}`}. {currentEstimate.remainingUsd === null ? 'Monthly cap disabled.' : `$${currentEstimate.remainingUsd.toFixed(2)} remains this month.`} Actual billing can vary.</> : <>A complete cost estimate is unavailable. {currentEstimate.remainingUsd === null ? 'Monthly cap disabled.' : `$${currentEstimate.remainingUsd.toFixed(2)} remains this month.`} The monthly cap blocks calls whose current price cannot be verified.</>}
+				</p> : currentEstimateError ? <p role="status" className="populate-provider-note">Cost estimate unavailable. The monthly spend cap remains active and may block this search.</p> : null)}
 			{children}
 		</form>
 	);

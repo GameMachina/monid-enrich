@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import type { Account } from '../auth-identity';
 import type { Spend } from './enrich-failure';
 import { withDatabase } from './database';
+import { finishMonidSpend, monidSpendSnapshot, releaseMonidSpend, reserveMonidSpend } from './monid-spend-control';
 
 const API = 'https://api.monid.ai/v1';
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'BLOCKED', 'TIMED_OUT', 'STOPPED']);
@@ -161,6 +162,9 @@ const MONID_OPERATIONS = {
 } as const satisfies Record<MonidOperationName, { provider: string; endpoint: string }>;
 /** The operation names admins may assign to a draft definition. Endpoint paths remain private and code-owned. */
 export function registeredMonidOperations(): MonidOperationName[] { return Object.keys(MONID_OPERATIONS) as MonidOperationName[]; }
+export function registeredMonidEndpoint(operation: string) { return Object.hasOwn(MONID_OPERATIONS, operation) ? MONID_OPERATIONS[operation as MonidOperationName] : null; }
+export type MonidEndpointPrice = { type?: string; amount?: number | { value?: number; currency?: string }; flatFee?: number | { value?: number; currency?: string } | null; per?: number; unit?: string; currency?: string; notes?: string[] };
+export type MonidEndpointInspection = { provider?: string; endpoint?: string; description?: string; summary?: string | null; price?: MonidEndpointPrice; inputSchema?: unknown; input?: unknown; [key: string]: unknown };
 export interface MonidRun {
 	runId: string;
 	provider: string;
@@ -245,8 +249,105 @@ function jsonObject(value: unknown): Record<string, unknown> {
 	return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
+const inspectCache = new Map<string, { until: number; pending: Promise<MonidEndpointInspection> }>();
+function moneyValue(value: unknown): number | undefined {
+	if (typeof value === 'number' && Number.isFinite(value)) return value;
+	const amount = jsonObject(value).value;
+	return typeof amount === 'number' && Number.isFinite(amount) ? amount : undefined;
+}
+
+/** Free Monid catalog inspection. The short cache avoids adding a catalog round trip to every page in a run. */
+export async function inspectMonidEndpoint(apiKey: string, provider: string, endpoint: string): Promise<MonidEndpointInspection> {
+	const key = `${createHash('sha256').update(apiKey).digest('hex').slice(0, 16)}:${provider}:${endpoint}`;
+	const cached = inspectCache.get(key);
+	if (cached && cached.until > Date.now()) return cached.pending;
+	const pending = monidRequest(apiKey, '/inspect', { method: 'POST', body: JSON.stringify({ provider, endpoint }) }).then((value) => {
+		const inspection = jsonObject(value) as MonidEndpointInspection;
+		if (!inspection.price) throw new MonidError(`Monid did not return current pricing for ${provider} ${endpoint}.`);
+		return inspection;
+	}).catch((error: unknown) => { inspectCache.delete(key); throw error; });
+	inspectCache.set(key, { until: Date.now() + 5 * 60_000, pending });
+	return pending;
+}
+
+const numericInput = (input: MonidInput, names: string[]) => {
+	for (const key of names) for (const source of [input.body, input.queryParams, input.pathParams]) {
+		const value = source?.[key];
+		if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+	}
+	return undefined;
+};
+function inspectedPriceAmount(price: MonidEndpointPrice) { return moneyValue(price.amount); }
+function priceUsesUsd(price: MonidEndpointPrice) {
+	const currencies = [price.currency, jsonObject(price.amount).currency, jsonObject(price.flatFee).currency].filter((value): value is string => typeof value === 'string' && Boolean(value.trim()));
+	return currencies.every((currency) => currency.toUpperCase() === 'USD');
+}
+function requestedResults(input: MonidInput) {
+	return numericInput(input, ['limit', 'pageSize', 'page_size', 'depth', 'numResults', 'num_results', 'count', 'maxResults', 'max_results']);
+}
+
+/** Conservative cost of one request, based only on Monid's free inspect response and bounded request inputs. */
+export function estimateMonidCallCost(provider: string, endpoint: string, input: MonidInput, inspection: MonidEndpointInspection): number | null {
+	const price = inspection.price;
+	if (!price) return null;
+	if (!priceUsesUsd(price)) return null;
+	const amount = inspectedPriceAmount(price);
+	if (amount === undefined || amount < 0) return null;
+	const flatFee = moneyValue(price.flatFee) ?? 0;
+	if (price.type === 'PER_CALL') {
+		const pageSize = (price.notes ?? []).join(' ').match(/per page of\s+(\d+)\s+(?:returned\s+)?results?/i);
+		const requested = requestedResults(input);
+		if (pageSize && requested === undefined) return null;
+		return flatFee + amount * (pageSize && requested ? Math.ceil(requested / Number(pageSize[1])) : 1);
+	}
+	const values = [input.body, input.queryParams, input.pathParams].map(jsonObject);
+	if (price.type === 'PER_RESULT') {
+		const count = requestedResults(input);
+		return count === undefined ? null : flatFee + amount * count;
+	}
+	if (price.type !== 'PER_UNIT') return null;
+	const unit = (price.unit ?? '').toLowerCase();
+	const per = typeof price.per === 'number' && price.per > 0 ? price.per : 1;
+	const rate = amount / per;
+	const notes = (price.notes ?? []).join(' ');
+	if (provider === 'context.dev' && endpoint === '/company/search') {
+		const mode = values[0].mode === 'ultra' ? 'ultra' : 'fast';
+		const match = notes.match(new RegExp(`(\\d+(?:\\.\\d+)?)\\s+credits?\\s+per\\s+page[^.]*?${mode}`, 'i')) ?? notes.match(new RegExp(`${mode}[^.]*?(\\d+(?:\\.\\d+)?)\\s+credits?\\s+per\\s+page`, 'i'));
+		return match ? flatFee + rate * Number(match[1]) : null;
+	}
+	if (provider === 'context.dev' && endpoint === '/people/search') {
+		const mode = values[0].mode === 'ultra' ? 'ultra' : 'fast';
+		const match = notes.match(new RegExp(`(\\d+(?:\\.\\d+)?)\\s+credits?\\s+per\\s+page[^.]*?${mode}`, 'i')) ?? notes.match(new RegExp(`${mode}[^.]*?(\\d+(?:\\.\\d+)?)\\s+credits?\\s+per\\s+page`, 'i'));
+		return match ? flatFee + rate * Number(match[1]) : null;
+	}
+	if (provider === 'context.dev' && endpoint === '/web/search') {
+		const results = numericInput(input, ['numResults', 'num_results', 'limit']) ?? 10;
+		const base = notes.match(/(\d+(?:\.\d+)?)\s+credit\w*\s+per\s+(\d+)\s+returned results/i);
+		if (!base) return null;
+		const credits = Math.ceil(results / Number(base[2])) * Number(base[1]);
+		const markdown = Boolean(values[0].markdownOptions && typeof values[0].markdownOptions === 'object');
+		const markdownRate = notes.match(/adds?\s+(\d+(?:\.\d+)?)\s+credit\w*\s+per\s+result/i);
+	return flatFee + rate * (credits + (markdown && markdownRate ? results * Number(markdownRate[1]) : 0));
+	}
+	if (provider === 'mrscraper' && endpoint === '/promo/1688/category' && /per result page/i.test(notes)) return flatFee + rate;
+	const requested = requestedResults(input);
+	if (/^(?:result|results|record|records|row|rows|item|items)$/.test(unit)) return requested === undefined ? null : flatFee + rate * requested;
+	if (/^(?:call|calls|page|pages|request|requests)$/.test(unit)) {
+		const perAction = notes.match(new RegExp(`(\\d+(?:\\.\\d+)?)\\s+${unit.replace(/s$/, '')}s?\\s+per\\s+(?:page|call|request)`, 'i'));
+		if (perAction) return flatFee + rate * Number(perAction[1]);
+		if (/per result page/i.test(notes)) return flatFee + rate;
+		return flatFee + rate;
+	}
+	if (/^(?:token|tokens)$/.test(unit)) return /per result page/i.test(notes) ? flatFee + rate : null;
+	if (unit === 'credit' || unit === 'credits') {
+		const match = notes.match(/(\d+(?:\.\d+)?)\s+credits?\s+per\s+(?:page|call|request)/i);
+		return match ? flatFee + rate * Number(match[1]) : null;
+	}
+	return null;
+}
+
 function costOf(run: MonidRun): number | undefined {
-	if (typeof run.cost?.value === 'number') return run.cost.value;
+	if (typeof run.cost?.value === 'number' && (!run.cost.currency || run.cost.currency.toUpperCase() === 'USD')) return run.cost.value;
 	const billing = jsonObject(run.billing);
 	const actual = jsonObject(billing.actualCost);
 	const reported = jsonObject(billing.reportedCost);
@@ -325,36 +426,55 @@ export async function monidRequest(apiKey: string, path: string, init: RequestIn
 
 /** Submit once and, when Monid returns 202, poll only the returned run ID. We never resubmit an uncertain run. */
 export async function runMonid(apiKey: string, provider: string, endpoint: string, input: MonidInput, options: { signal?: AbortSignal; spend?: Spend; actor?: Account; timeoutMs?: number } = {}): Promise<MonidRun> {
+	let reservationId: string | null = null;
+	if (options.actor) {
+		const spendSnapshot = await monidSpendSnapshot(options.actor);
+		let estimate: number | null = null;
+		if (spendSnapshot.capUsd > 0) {
+			const inspected = await inspectMonidEndpoint(apiKey, provider, endpoint);
+			estimate = estimateMonidCallCost(provider, endpoint, input, inspected);
+		}
+		// Recheck the cap under the workspace lock even when the initial snapshot was disabled, so a concurrent cap change
+		// can never let this call bypass the newly enabled guard.
+		reservationId = await reserveMonidSpend(options.actor, estimate);
+	}
+	const retainReservation = async (runId?: string) => finishMonidSpend(options.actor, reservationId, { runId, uncertain: true }).catch(() => {});
+	const settleReservation = async (costUsd: number | undefined, runId?: string) => finishMonidSpend(options.actor, reservationId, { runId, actualUsd: costUsd }).catch(() => {});
+	const releaseReservation = async (runId?: string) => releaseMonidSpend(options.actor, reservationId, runId).catch(() => {});
 	let response: Response;
 	try {
 		response = await fetch(`${API}/run`, { method: 'POST', headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ provider, endpoint, input }), cache: 'no-store', signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs ?? 120_000)]) : AbortSignal.timeout(options.timeoutMs ?? 120_000) });
 	} catch (cause) {
 		options.spend?.recordMonid({ provider, endpoint, status: 'UNCERTAIN' });
+		await retainReservation();
 		throw new MonidError('Monid did not return a run receipt. The operation was not retried; check Monid run history before trying again.', undefined, undefined, true, cause);
 	}
 	let run: MonidRun;
 	try { run = await parseResponse(response); }
 	catch (error) {
-		if (error instanceof MonidError && error.uncertain) options.spend?.recordMonid({ provider, endpoint, status: 'UNCERTAIN' });
+		if (error instanceof MonidError && error.uncertain) { options.spend?.recordMonid({ provider, endpoint, status: 'UNCERTAIN' }); await retainReservation(); }
+		else await releaseReservation();
 		throw error;
 	}
 	if (!run.runId) {
 		options.spend?.recordMonid({ provider, endpoint, status: 'UNCERTAIN' });
+		await retainReservation();
 		throw new MonidError('Monid returned no run ID. The result could not be confirmed; it was not retried.', response.status, undefined, true, run);
 	}
 	options.spend?.recordMonid({ runId: run.runId, provider, endpoint, status: run.status, costUsd: costOf(run), billedUnits: run.billedUnits, price: run.price, resultCount: run.resultCount ?? undefined, completedAt: run.completedAt });
 	try { await persistRun(options.actor, run, input, apiKey, costOf(run), options.spend?.attribution); }
-	catch (cause) { throw new MonidError(`Monid created run ${run.runId}, but its receipt could not be saved. It was not resubmitted; check this run in Monid before retrying.`, undefined, run.runId, true, cause); }
+	catch (cause) { await retainReservation(run.runId); throw new MonidError(`Monid created run ${run.runId}, but its receipt could not be saved. It was not resubmitted; check this run in Monid before retrying.`, undefined, run.runId, true, cause); }
 	const started = Date.now();
 	while (response.status === 202 || !TERMINAL.has(run.status)) {
-		if (options.signal?.aborted) throw new MonidError('The Monid run is still active. Resume by checking this run in Monid; it was not submitted again.', undefined, run.runId, true);
-		if (Date.now() - started >= (options.timeoutMs ?? 120_000)) throw new MonidError('Monid is still processing this run. It was left running and was not resubmitted.', 408, run.runId, true);
+		if (options.signal?.aborted) { await retainReservation(run.runId); throw new MonidError('The Monid run is still active. Resume by checking this run in Monid; it was not submitted again.', undefined, run.runId, true); }
+		if (Date.now() - started >= (options.timeoutMs ?? 120_000)) { await retainReservation(run.runId); throw new MonidError('Monid is still processing this run. It was left running and was not resubmitted.', 408, run.runId, true); }
 		await new Promise((resolve) => setTimeout(resolve, 1500));
 		let poll: Response;
 		try {
 			poll = await fetch(`${API}/runs/${encodeURIComponent(run.runId)}`, { headers: { authorization: `Bearer ${apiKey}` }, cache: 'no-store', signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) });
 			run = await parseResponse(poll);
 		} catch (cause) {
+			await retainReservation(run.runId);
 			throw new MonidError(`Could not check Monid run ${run.runId}. Its status is uncertain; it was not submitted again.`, (cause as { status?: number }).status, run.runId, true, cause);
 		}
 		response = poll;
@@ -363,10 +483,16 @@ export async function runMonid(apiKey: string, provider: string, endpoint: strin
 	}
 	const costUsd = costOf(run);
 	options.spend?.recordMonid({ runId: run.runId, provider, endpoint, status: run.status, costUsd, billedUnits: run.billedUnits, price: run.price, resultCount: run.resultCount ?? undefined, completedAt: run.completedAt });
-	if (run.status === 'BLOCKED') throw new MonidError(responseMessage(run.providerResponse?.error ?? run, 'Monid blocked this run. Check the workspace wallet or controls.'), 402, run.runId, false, run);
-	if (run.status === 'FAILED' || run.status === 'TIMED_OUT' || run.status === 'STOPPED') throw new MonidError(responseMessage(run.providerResponse?.error ?? run, `Monid run ${run.status.toLowerCase()}.`), run.status === 'TIMED_OUT' ? 408 : 502, run.runId, false, run);
+	try { await persistRun(options.actor, run, input, apiKey, costUsd, options.spend?.attribution); }
+	catch (cause) {
+		await retainReservation(run.runId);
+		throw new MonidError(`Monid created run ${run.runId}, but its final receipt could not be saved. It was not resubmitted; check this run in Monid before retrying.`, undefined, run.runId, true, cause);
+	}
+	if (run.status === 'BLOCKED') { await releaseReservation(run.runId); throw new MonidError(responseMessage(run.providerResponse?.error ?? run, 'Monid blocked this run. Check the workspace wallet or controls.'), 402, run.runId, false, run); }
+	if (run.status === 'FAILED' || run.status === 'TIMED_OUT' || run.status === 'STOPPED') { await settleReservation(costUsd, run.runId); throw new MonidError(responseMessage(run.providerResponse?.error ?? run, `Monid run ${run.status.toLowerCase()}.`), run.status === 'TIMED_OUT' ? 408 : 502, run.runId, false, run); }
 	const providerStatus = run.providerResponse?.httpStatus;
-	if (typeof providerStatus === 'number' && (providerStatus < 200 || providerStatus >= 300)) throw new MonidError(responseMessage(run.providerResponse?.error, `Monid provider endpoint returned ${providerStatus}.`), providerStatus, run.runId, false, run);
+	if (typeof providerStatus === 'number' && (providerStatus < 200 || providerStatus >= 300)) { await settleReservation(costUsd, run.runId); throw new MonidError(responseMessage(run.providerResponse?.error, `Monid provider endpoint returned ${providerStatus}.`), providerStatus, run.runId, false, run); }
+	await settleReservation(costUsd, run.runId);
 	return run;
 }
 

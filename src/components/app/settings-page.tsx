@@ -32,6 +32,7 @@ export function SettingsPage() {
 			<Connections />
 			<AgentWebConnection />
 			<MonidWallet />
+			<SpendControls />
 			{!selfHosted && <ProviderUsage />}
 			{!selfHosted && <WorkspaceActivity />}
 			{!selfHosted && <AccessBilling />}
@@ -395,6 +396,79 @@ function MonidWallet() {
 			</a>
 		</section>
 	);
+}
+
+type MonidSpendSummary = { capUsd: number; spentUsd: number; reservedUsd: number; remainingUsd: number | null };
+
+function SpendControls() {
+	const { settings, update, organization, workspaceAdmin, memberPreferences, updateMemberPreferences } = useSettings();
+	const { toast } = useToast();
+	const [draft, setDraft] = useState<string | null>(null);
+	const [summary, setSummary] = useState<MonidSpendSummary | null>(null);
+	const [loading, setLoading] = useState(true);
+	const [saving, setSaving] = useState(false);
+	const [error, setError] = useState('');
+	const [memberBusy, setMemberBusy] = useState(false);
+	useEffect(() => {
+		let active = true;
+		const load = async () => {
+			try {
+				const response = await fetch('/api/monid-spend', { headers: accountHeaders(), cache: 'no-store' });
+				const data = await response.json().catch(() => null) as MonidSpendSummary & { error?: string } | null;
+				if (!response.ok || !data) throw new Error(data?.error || 'Could not load monthly Monid usage.');
+				if (active) { setSummary(data); setError(''); }
+			} catch (cause) { if (active) setError(cause instanceof Error ? cause.message : 'Could not load monthly Monid usage.'); }
+			finally { if (active) setLoading(false); }
+		};
+		void load();
+		return () => { active = false; };
+	}, []);
+	const capText = draft ?? String(settings.monthlyMonidSpendCapUsd);
+	const capValue = Number(capText);
+	const validCap = capText.trim() !== '' && Number.isFinite(capValue) && capValue >= 0 && capValue <= 100_000;
+	async function saveCap() {
+		if (!validCap || !workspaceAdmin) return;
+		setSaving(true); setError('');
+		try {
+			await update({ monthlyMonidSpendCapUsd: capValue }, organization?.revision);
+			setDraft(null);
+			toast(capValue === 0 ? 'Monthly Monid spend guard disabled.' : 'Monthly Monid spend cap saved.', 'success');
+		} catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save the monthly spend cap.'); }
+		finally { setSaving(false); }
+	}
+	async function toggleEstimate(checked: boolean) {
+		setMemberBusy(true); setError('');
+		try { await updateMemberPreferences({ showMonidSpendEstimate: checked }); }
+		catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save your estimate preference.'); }
+		finally { setMemberBusy(false); }
+	}
+	const changed = validCap && capValue !== settings.monthlyMonidSpendCapUsd;
+	return <section aria-labelledby="monid-spend-title" className="glass-card flex flex-col gap-5 px-5 py-5">
+		<div><h2 id="monid-spend-title" className="text-body text-fg">Monid spend controls</h2><p className="text-body-sm text-fg-muted">Monthly usage is shared by everyone in this organization and billed to its Monid wallet.</p></div>
+		<div className="grid gap-4 sm:grid-cols-2">
+			<div className="flex flex-col gap-2">
+				<label htmlFor="monid-monthly-cap" className="text-body-sm font-medium text-fg">Monthly spend cap (USD)</label>
+				<div className="flex items-center gap-2">
+					<span aria-hidden className="text-body-sm text-fg-muted">$</span>
+					<input id="monid-monthly-cap" type="number" min="0" max="100000" step="1" value={capText} disabled={!workspaceAdmin} onChange={(event) => setDraft(event.target.value)} className="h-10 w-36 rounded-md border border-line-subtle bg-surface px-3 text-body-sm text-fg disabled:opacity-70" />
+					{workspaceAdmin && <Button size="sm" disabled={!changed} loading={saving} onClick={() => void saveCap()}>Save cap</Button>}
+				</div>
+				<p className="text-caption text-fg-subtle">{workspaceAdmin ? 'Default is $25 per UTC calendar month. Set to $0 to disable the app-side guard.' : 'Only a workspace owner or admin can change the shared cap.'}</p>
+			</div>
+			<div className="flex flex-col gap-2">
+				<p className="text-body-sm font-medium text-fg">This month</p>
+				{loading ? <p role="status" className="text-body-sm text-fg-subtle">Loading usage…</p> : summary && <>
+					<p className="text-body-sm text-fg">${summary.spentUsd.toFixed(2)} spent{summary.capUsd > 0 ? ` of $${summary.capUsd.toFixed(2)}` : ''}</p>
+					{summary.reservedUsd > 0 && <p className="text-caption text-fg-subtle">${summary.reservedUsd.toFixed(2)} reserved for active or unresolved Monid runs.</p>}
+				</>}
+			</div>
+		</div>
+		<label className="flex items-start gap-3 border-t border-line-subtle pt-4 text-body-sm text-fg">
+			<input type="checkbox" checked={memberPreferences.showMonidSpendEstimate} disabled={memberBusy} onChange={(event) => void toggleEstimate(event.target.checked)} className="mt-1 size-4 accent-blue-40" />
+			<span><span className="block">Show estimated cost before searches</span><span className="block text-caption text-fg-subtle">This preference applies to your account only. Hiding estimates does not turn off the organization spend cap.</span></span>
+		</label>
+		{error && <p role="alert" className="text-body-sm text-danger">{error}</p>}
+	</section>;
 }
 
 const clampConcurrency = (value: number) => Math.max(1, Math.min(16, Math.round(value)));

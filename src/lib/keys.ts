@@ -31,6 +31,8 @@ export interface Settings {
 	concurrency: number;
 	/** When true, check/classify/score columns prefer Jev; otherwise OpenAI. */
 	preferJev: boolean;
+	/** Shared monthly USD ceiling for estimated Monid usage. Zero disables the app-side spend guard. */
+	monthlyMonidSpendCapUsd: number;
 	/** Workspace-level allowlist for mobile enrichment providers, all routed through Monid. */
 	 mobilePhoneProviders: PhoneProvider[];
 }
@@ -39,8 +41,8 @@ const STORAGE_KEY = 'enrichable.settings.v1';
 const listeners = new Set<() => void>();
 const publish = () => { for (const listener of listeners) listener(); };
 
-export const DEFAULT_SETTINGS: Settings = { openaiKey: '', monidKey: '', tregKey: '', contextKey: '', typesafeKey: '', hunterKey: '', quickenrichKey: '', apolloKey: '', contactoutKey: '', prospeoKey: '', logolinkKey: '', model: DEFAULT_MODEL, classifierModel: 'decisions', openaiBaseUrl: '', concurrency: 4, preferJev: false, mobilePhoneProviders: [...DEFAULT_ALLOWED_PHONE_PROVIDERS] };
-const publicFields = ['model', 'classifierModel', 'openaiBaseUrl', 'concurrency', 'preferJev', 'companyDomain', 'mobilePhoneProviders'] as const;
+export const DEFAULT_SETTINGS: Settings = { openaiKey: '', monidKey: '', tregKey: '', contextKey: '', typesafeKey: '', hunterKey: '', quickenrichKey: '', apolloKey: '', contactoutKey: '', prospeoKey: '', logolinkKey: '', model: DEFAULT_MODEL, classifierModel: 'decisions', openaiBaseUrl: '', concurrency: 4, preferJev: false, monthlyMonidSpendCapUsd: 25, mobilePhoneProviders: [...DEFAULT_ALLOWED_PHONE_PROVIDERS] };
+const publicFields = ['model', 'classifierModel', 'openaiBaseUrl', 'concurrency', 'preferJev', 'companyDomain', 'monthlyMonidSpendCapUsd', 'mobilePhoneProviders'] as const;
 let localWorkspaceRevision = 0;
 
 // Browser-local adapter.
@@ -120,8 +122,8 @@ async function saveStandaloneCredentials(patch: Partial<Settings>) {
 export async function saveSettings(patch: Partial<Settings>) {
 	if (organizationState.kind !== 'off') return saveOrganizationSettings(patch);
 	await saveStandaloneCredentials(patch);
-	if (patch.mobilePhoneProviders !== undefined) {
-		const local = await organizationRequest('PATCH', { revision: localWorkspaceRevision, preferences: { mobilePhoneProviders: patch.mobilePhoneProviders } });
+	if (patch.mobilePhoneProviders !== undefined || patch.monthlyMonidSpendCapUsd !== undefined) {
+		const local = await organizationRequest('PATCH', { revision: localWorkspaceRevision, preferences: Object.fromEntries(['mobilePhoneProviders', 'monthlyMonidSpendCapUsd'].flatMap((field) => patch[field as keyof Settings] === undefined ? [] : [[field, patch[field as keyof Settings]]])) });
 		if (!local.local) throw new Error('The workspace settings storage changed. Reload before saving.');
 		localWorkspaceRevision = local.revision;
 	}
